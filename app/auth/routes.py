@@ -3,6 +3,8 @@ from __future__ import annotations
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 
+from app.exports.cad_import import CAD_SYSTEM_KEYS, user_cad_config
+from app.tools.external_editors import user_editor_config
 from app.extensions import db
 from app.models import User
 from app.tools.backgrounds import cm_to_mm, format_mm_as_cm, user_background_presets
@@ -69,32 +71,59 @@ def settings():
         "light_table_a5": (form.a5_width_cm, form.a5_height_cm),
         "light_table_a3": (form.a3_width_cm, form.a3_height_cm),
     }
+    cad_config = user_cad_config(current_user)
+    editor_config = user_editor_config(current_user)
     if request.method == "GET":
         for key, (width_field, height_field) in fields_by_key.items():
             preset = preset_by_key[key]
             width_field.data = format_mm_as_cm(preset.width_mm)
             height_field.data = format_mm_as_cm(preset.height_mm)
+        form.cad_system.data = cad_config["system"]
+        form.cad_command.data = cad_config["command"]
+        form.image_editor_command.data = editor_config["image_editor"]
+        form.vector_editor_command.data = editor_config["vector_editor"]
 
     if form.validate_on_submit():
-        try:
-            presets = []
-            for key, (width_field, height_field) in fields_by_key.items():
-                preset = preset_by_key[key]
-                presets.append(
-                    {
-                        "key": key,
-                        "name": preset.name,
-                        "width_mm": cm_to_mm(width_field.data),
-                        "height_mm": cm_to_mm(height_field.data),
-                    }
-                )
-        except ValueError:
-            flash("Bitte geben Sie gueltige Hintergrundgroessen in Zentimetern ein.", "danger")
+        cad_system = (form.cad_system.data or cad_config["system"] or "none").strip()
+        cad_command = (form.cad_command.data or "").strip()
+        if cad_system not in CAD_SYSTEM_KEYS:
+            flash("Bitte waehlen Sie ein gueltiges CAD-System.", "danger")
         else:
-            current_user.background_presets_json = presets
-            db.session.commit()
-            flash("Einstellungen wurden gespeichert.", "success")
-            return redirect(url_for("auth.settings"))
+            try:
+                presets = []
+                for key, (width_field, height_field) in fields_by_key.items():
+                    preset = preset_by_key[key]
+                    presets.append(
+                        {
+                            "key": key,
+                            "name": preset.name,
+                            "width_mm": cm_to_mm(width_field.data),
+                            "height_mm": cm_to_mm(height_field.data),
+                        }
+                    )
+            except ValueError:
+                flash("Bitte geben Sie gueltige Hintergrundgroessen in Zentimetern ein.", "danger")
+            else:
+                current_user.background_presets_json = presets
+                current_user.cad_config_json = {
+                    "system": cad_system,
+                    "command": cad_command,
+                }
+                current_user.editor_config_json = {
+                    "image_editor": (
+                        (form.image_editor_command.data or "").strip()
+                        if "image_editor_command" in request.form
+                        else editor_config["image_editor"]
+                    ),
+                    "vector_editor": (
+                        (form.vector_editor_command.data or "").strip()
+                        if "vector_editor_command" in request.form
+                        else editor_config["vector_editor"]
+                    ),
+                }
+                db.session.commit()
+                flash("Einstellungen wurden gespeichert.", "success")
+                return redirect(url_for("auth.settings"))
     return render_template("auth/settings.html", form=form)
 
 

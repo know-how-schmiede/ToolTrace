@@ -7,14 +7,31 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _storage_path() -> Path:
+    raw = os.environ.get("STORAGE_PATH")
+    path = Path(raw) if raw else BASE_DIR / "storage"
+    # Relative Pfade (z. B. STORAGE_PATH=storage) beziehen sich auf das
+    # Projektverzeichnis, nicht auf das aktuelle Arbeitsverzeichnis.
+    return path if path.is_absolute() else (BASE_DIR / path).resolve()
+
+
+def _database_url() -> str:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        return f"sqlite:///{BASE_DIR / 'instance' / 'tooltrace.sqlite3'}"
+    # Relative SQLite-Pfade (z. B. sqlite:///instance/tooltrace.sqlite3) gehen
+    # relativ zum Projektverzeichnis, nicht relativ zum Flask-instance-Ordner.
+    if url.startswith("sqlite:///") and not url.startswith("sqlite:////"):
+        return f"sqlite:///{(BASE_DIR / url[len('sqlite:///'):]).resolve()}"
+    return url
+
+
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-change-me")
-    SQLALCHEMY_DATABASE_URI = os.environ.get(
-        "DATABASE_URL", f"sqlite:///{BASE_DIR / 'instance' / 'tooltrace.sqlite3'}"
-    )
+    SQLALCHEMY_DATABASE_URI = _database_url()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    STORAGE_PATH = Path(os.environ.get("STORAGE_PATH", BASE_DIR / "storage"))
+    STORAGE_PATH = _storage_path()
     MAX_UPLOAD_SIZE_MB = int(os.environ.get("MAX_UPLOAD_SIZE_MB", "20"))
     MAX_CONTENT_LENGTH = MAX_UPLOAD_SIZE_MB * 1024 * 1024
     ALLOWED_IMAGE_TYPES = {

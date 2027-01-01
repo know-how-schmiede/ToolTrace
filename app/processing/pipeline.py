@@ -11,6 +11,7 @@ from app.processing.contour_extraction import ContourExtractionService
 from app.processing.page_detection import PageDetectionService
 from app.processing.perspective import PerspectiveCorrectionService
 from app.processing.segmentation.opencv_backend import OpenCVSegmentationBackend
+from app.tools.views import normalize_view
 
 
 class ToolProcessingPipeline:
@@ -30,6 +31,7 @@ class ToolProcessingPipeline:
     def enqueue_placeholder(self, *, tool: Tool, source_image: SourceImage, user_id: int) -> ProcessingJob:
         job = ProcessingJob(
             tool_id=tool.id,
+            view_type=normalize_view(getattr(source_image, "view_type", "top")),
             source_image_id=source_image.id,
             user_id=user_id,
             status="queued",
@@ -195,10 +197,15 @@ class ToolProcessingPipeline:
                         height_px=contour_result.height_px,
                     )
                 )
-                Contour.query.filter_by(tool_id=job.tool_id, is_active=True).update({"is_active": False})
+                Contour.query.filter_by(
+                    tool_id=job.tool_id,
+                    view_type=job.view_type,
+                    is_active=True,
+                ).update({"is_active": False})
                 db.session.add(
                     Contour(
                         tool_id=job.tool_id,
+                        view_type=job.view_type,
                         processing_job_id=job.id,
                         contour_type="outer_detected",
                         geometry_data=contour_result.geometry_data,

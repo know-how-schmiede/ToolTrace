@@ -168,6 +168,346 @@ class ContourExtractionService:
             updated.pop("raster_bounding_box_mm", None)
         return updated
 
+    def rotate_geometry_180(self, geometry_data: dict) -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        bounding_box = geometry_data.get("bounding_box_mm") or {}
+        width_mm = float(bounding_box.get("width") or float(points_mm[:, 0].max()))
+        height_mm = float(bounding_box.get("height") or float(points_mm[:, 1].max()))
+        if width_mm <= 0 or height_mm <= 0:
+            raise ValueError("contour_bounds_required")
+        rotated_points = np.column_stack(
+            [
+                width_mm - points_mm[:, 0],
+                height_mm - points_mm[:, 1],
+            ]
+        )
+        normalized_points, new_width_mm, new_height_mm = self._normalize_points_mm(rotated_points)
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(new_width_mm, 3),
+            "height": round(new_height_mm, 3),
+        }
+        currently_rotated = bool(geometry_data.get("rotation_180"))
+        updated["rotation_180"] = not currently_rotated
+        updated["rotation"] = {
+            "method": "rotate_180_about_bounding_box_center",
+            "angle_deg": 180,
+            "total_rotation_deg": 180 if not currently_rotated else 0,
+        }
+        return updated
+
+    def rotate_geometry_90(self, geometry_data: dict) -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        rotated_points = np.column_stack(
+            [
+                -points_mm[:, 1],
+                points_mm[:, 0],
+            ]
+        )
+        normalized_points, width_mm, height_mm = self._normalize_points_mm(rotated_points)
+        if width_mm <= 0 or height_mm <= 0:
+            raise ValueError("contour_bounds_required")
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(width_mm, 3),
+            "height": round(height_mm, 3),
+        }
+        updated["rotation"] = {
+            "method": "rotate_90_about_bounding_box_center",
+            "angle_deg": 90,
+            "direction": "counter_clockwise",
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated
+
+    def mirror_geometry(self, geometry_data: dict, *, axis: str) -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        normalized_axis = (axis or "").strip().lower()
+        if normalized_axis not in {"vertical", "horizontal"}:
+            raise ValueError("mirror_axis_invalid")
+        bounding_box = geometry_data.get("bounding_box_mm") or {}
+        width_mm = float(bounding_box.get("width") or float(points_mm[:, 0].max()))
+        height_mm = float(bounding_box.get("height") or float(points_mm[:, 1].max()))
+        if width_mm <= 0 or height_mm <= 0:
+            raise ValueError("contour_bounds_required")
+        if normalized_axis == "vertical":
+            mirrored_points = np.column_stack(
+                [
+                    width_mm - points_mm[:, 0],
+                    points_mm[:, 1],
+                ]
+            )
+        else:
+            mirrored_points = np.column_stack(
+                [
+                    points_mm[:, 0],
+                    height_mm - points_mm[:, 1],
+                ]
+            )
+        normalized_points, new_width_mm, new_height_mm = self._normalize_points_mm(mirrored_points)
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(new_width_mm, 3),
+            "height": round(new_height_mm, 3),
+        }
+        updated["mirror"] = {
+            "method": "mirror_about_bounding_box_center",
+            "axis": normalized_axis,
+            "description": "left_right" if normalized_axis == "vertical" else "top_bottom",
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated
+
+    def _resample_closed(self, points: np.ndarray, *, spacing_mm: float = 0.5) -> np.ndarray:
+        closed = np.vstack([points, points[0]])
+        segments = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+        total = float(segments.sum())
+        if total <= 1e-6:
+            raise ValueError("contour_points_required")
+        count = max(32, min(2000, int(math.ceil(total / max(0.05, spacing_mm)))))
+        cumulative = np.concatenate([[0.0], np.cumsum(segments)])
+        targets = np.linspace(0.0, total, count, endpoint=False)
+        resampled = np.empty((count, 2), dtype="float32")
+        segment_count = len(segments)
+        for index, target in enumerate(targets):
+            seg_index = int(np.searchsorted(cumulative, target, side="right") - 1)
+            seg_index = min(max(seg_index, 0), segment_count - 1)
+            start = float(cumulative[seg_index])
+            end = float(cumulative[seg_index + 1])
+            ratio = (target - start) / (end - start) if end > start else 0.0
+            resampled[index] = closed[seg_index] * (1.0 - ratio) + closed[seg_index + 1] * ratio
+        return resampled
+
+    def smooth_ripples_geometry(
+        self,
+        geometry_data: dict,
+        *,
+        strength: int = 2,
+        simplification_tolerance_mm: float = 0.2,
+    ) -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        if strength < 1 or strength > 4:
+            raise ValueError("ripple_strength_invalid")
+        if simplification_tolerance_mm < 0 or simplification_tolerance_mm > 10:
+            raise ValueError("simplification_tolerance_invalid")
+
+        smoothed = self._resample_closed(points_mm, spacing_mm=0.5)
+        for _ in range(strength):
+            smoothed = (
+                np.roll(smoothed, 1, axis=0)
+                + smoothed
+                + np.roll(smoothed, -1, axis=0)
+            ) / 3.0
+        if simplification_tolerance_mm > 0:
+            contour = smoothed.reshape((-1, 1, 2)).astype("float32")
+            simplified = cv2.approxPolyDP(contour, simplification_tolerance_mm, True)
+            if len(simplified) >= 3:
+                smoothed = simplified.reshape(-1, 2).astype("float32")
+        normalized_points, width_mm, height_mm = self._normalize_points_mm(smoothed)
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(width_mm, 3),
+            "height": round(height_mm, 3),
+        }
+        updated["ripple_smoothing"] = {
+            "method": "resample_moving_average_and_douglas_peucker",
+            "strength": strength,
+            "simplification_tolerance_mm": round(float(simplification_tolerance_mm), 3),
+            "source_point_count": int(len(points_mm)),
+            "result_point_count": int(len(normalized_points)),
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated
+
+    def symmetrize_geometry(self, geometry_data: dict, *, axis: str = "vertical") -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        axis = (axis or "vertical").strip().lower()
+        if axis not in {"vertical", "horizontal", "both"}:
+            raise ValueError("symmetry_axis_invalid")
+        bounding_box = geometry_data.get("bounding_box_mm") or {}
+        width_mm = float(bounding_box.get("width") or float(points_mm[:, 0].max()))
+        height_mm = float(bounding_box.get("height") or float(points_mm[:, 1].max()))
+        if width_mm <= 0 or height_mm <= 0:
+            raise ValueError("contour_bounds_required")
+
+        scale = 8.0
+        padding = 2
+        width_px = int(round(width_mm * scale)) + 1 + padding * 2
+        height_px = int(round(height_mm * scale)) + 1 + padding * 2
+        points_px = np.round(points_mm * scale + padding).astype("int32")
+        mask = np.zeros((height_px, width_px), dtype=np.uint8)
+        cv2.fillPoly(mask, [points_px], 255)
+        if axis in {"vertical", "both"}:
+            mask = cv2.bitwise_and(mask, mask[:, ::-1])
+        if axis in {"horizontal", "both"}:
+            mask = cv2.bitwise_and(mask, mask[::-1, :])
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            raise ValueError("symmetry_contour_not_found")
+        contour = max(contours, key=cv2.contourArea)
+        if len(contour) < 3:
+            raise ValueError("symmetry_contour_not_found")
+        approx = cv2.approxPolyDP(contour, 0.25 * scale, True)
+        if len(approx) >= 3:
+            contour = approx
+        symmetric_points_mm = (contour.reshape(-1, 2).astype("float32") - padding) / scale
+        normalized_points, new_width_mm, new_height_mm = self._normalize_points_mm(symmetric_points_mm)
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(new_width_mm, 3),
+            "height": round(new_height_mm, 3),
+        }
+        updated["symmetry"] = {
+            "method": "mirror_intersection_raster",
+            "axis": axis,
+            "scale_px_per_mm": scale,
+            "source_point_count": int(len(points_mm)),
+            "result_point_count": int(len(normalized_points)),
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated
+
+    def straighten_geometry(self, geometry_data: dict, *, tolerance_mm: float = 1.0) -> dict:
+        points_mm = np.array(geometry_data.get("points_mm") or [], dtype="float32")
+        if len(points_mm) < 3:
+            raise ValueError("contour_points_required")
+        if tolerance_mm <= 0 or tolerance_mm > 20:
+            raise ValueError("straightening_tolerance_invalid")
+        contour = points_mm.reshape((-1, 1, 2)).astype("float32")
+        simplified = cv2.approxPolyDP(contour, tolerance_mm, True)
+        if len(simplified) < 3:
+            raise ValueError("straightening_failed")
+        points_list = simplified.reshape(-1, 2).astype("float32").tolist()
+        changed = True
+        while changed and len(points_list) > 3:
+            changed = False
+            count = len(points_list)
+            for index in range(count):
+                prev_point = np.array(points_list[index - 1], dtype="float32")
+                current = np.array(points_list[index], dtype="float32")
+                next_point = np.array(points_list[(index + 1) % count], dtype="float32")
+                segment = next_point - prev_point
+                length = float(np.linalg.norm(segment))
+                if length <= 1e-6:
+                    points_list.pop(index)
+                    changed = True
+                    break
+                relative = current - prev_point
+                projection = float(np.dot(relative, segment) / (length * length))
+                if projection <= 0.0 or projection >= 1.0:
+                    continue
+                distance = abs(float(segment[0] * relative[1] - segment[1] * relative[0])) / length
+                if distance <= tolerance_mm * 0.5:
+                    points_list.pop(index)
+                    changed = True
+                    break
+        straightened = np.array(points_list, dtype="float32")
+        normalized_points, width_mm, height_mm = self._normalize_points_mm(straightened)
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(x), 3), round(float(y), 3)]
+            for x, y in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(width_mm, 3),
+            "height": round(height_mm, 3),
+        }
+        updated["straightening"] = {
+            "method": "douglas_peucker_and_collinear_merge",
+            "tolerance_mm": round(float(tolerance_mm), 3),
+            "source_point_count": int(len(points_mm)),
+            "result_point_count": int(len(normalized_points)),
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated
+
+    def geometry_from_editor_points(
+        self,
+        geometry_data: dict,
+        points_mm: list,
+    ) -> tuple[dict, float, float]:
+        parsed_points: list[tuple[float, float]] = []
+        for raw in points_mm:
+            try:
+                x = float(raw[0])
+                y = float(raw[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            point = (x, y)
+            if not parsed_points or point != parsed_points[-1]:
+                parsed_points.append(point)
+        if len(parsed_points) > 3 and parsed_points[0] == parsed_points[-1]:
+            parsed_points.pop()
+        if len(parsed_points) < 3:
+            raise ValueError("contour_points_required")
+        points = np.array(parsed_points, dtype="float32")
+        normalized_points, width_mm, height_mm = self._normalize_points_mm(points)
+        x = normalized_points[:, 0]
+        y = normalized_points[:, 1]
+        area_mm2 = abs(float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)) / 2.0)
+        perimeter_mm = float(np.sum(np.linalg.norm(np.diff(np.vstack([normalized_points, normalized_points[0]]), axis=0), axis=1)))
+        updated = dict(geometry_data)
+        updated["points_mm"] = [
+            [round(float(px), 3), round(float(py), 3)]
+            for px, py in normalized_points
+        ]
+        updated["bounding_box_mm"] = {
+            "x": 0.0,
+            "y": 0.0,
+            "width": round(width_mm, 3),
+            "height": round(height_mm, 3),
+        }
+        updated["editor"] = {
+            "method": "manual_svg_editor",
+            "point_count": int(len(normalized_points)),
+        }
+        updated.pop("raster_bounding_box_mm", None)
+        return updated, round(area_mm2, 3), round(perimeter_mm, 3)
+
     def smooth_geometry(
         self,
         geometry_data: dict,
@@ -322,7 +662,12 @@ class ContourExtractionService:
         box = cv2.boxPoints(rect).astype("float32")
         edges = [(box[(index + 1) % 4] - box[index]) for index in range(4)]
         longest_edge = max(edges, key=lambda edge: float(np.linalg.norm(edge)))
-        angle_deg = float(np.degrees(np.arctan2(longest_edge[1], longest_edge[0])))
+        raw_angle_deg = float(np.degrees(np.arctan2(longest_edge[1], longest_edge[0])))
+        # Die laengste Kante ist eine ungerichtete Achse: θ und θ+180° sind
+        # dieselbe Richtung. Ohne Kanonisierung auf [0, 180) kann die
+        # willkuerliche Kantenrichtung zweier Ansichten zu einer
+        # 180°-Verdrehung der normalisierten Konturen fuehren.
+        angle_deg = raw_angle_deg % 180.0
         rotation = cv2.getRotationMatrix2D(rect[0], angle_deg, 1.0)
 
         homogeneous_points = np.column_stack([points, np.ones(len(points), dtype="float32")])
@@ -353,7 +698,8 @@ class ContourExtractionService:
             "axis": {"x": "right", "y": "up"},
             "alignment": {
                 "method": "min_area_rect_long_axis",
-                "source_angle_deg": round(angle_deg, 3),
+                "source_angle_deg": round(raw_angle_deg, 3),
+                "canonical_rotation_deg": round(angle_deg, 3),
             },
             "points_mm": points_mm,
             "bounding_box_mm": {

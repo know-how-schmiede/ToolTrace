@@ -1,5 +1,211 @@
 {% extends "base.html" %}
-{% block title %}{{ tool.name }}{% endblock %}
+{% block title %}{{ tool.name }}
+<script>
+  (() => {
+    const svg = document.getElementById("contourEditorSvg");
+    const form = document.getElementById("contourEditorForm");
+    const polygon = document.getElementById("contourEditorPolygon");
+    const handlesGroup = document.getElementById("contourEditorHandles");
+    const dataNode = document.getElementById("contourEditorData");
+    const pointsInput = document.getElementById("contourEditorPointsJson");
+    const deleteButton = document.getElementById("contourEditorDelete");
+    const resetButton = document.getElementById("contourEditorReset");
+    const status = document.getElementById("contourEditorStatus");
+    if (!svg || !form || !polygon || !handlesGroup || !dataNode || !pointsInput) return;
+
+    const widthMm = Number(svg.dataset.widthMm);
+    const heightMm = Number(svg.dataset.heightMm);
+    const initialPoints = (JSON.parse(dataNode.textContent || "[]") || [])
+      .map((point) => [Number(point[0]), Number(point[1])])
+      .filter((point) => Number.isFinite(point[0]) && Number.isFinite(point[1]));
+    let points = initialPoints.map((point) => [point[0], point[1]]);
+    let selectedIndex = null;
+    let draggingIndex = null;
+    let dragged = false;
+    let activePointerId = null;
+
+    function toSvgPoint(point) {
+      return { x: point[0], y: heightMm - point[1] };
+    }
+
+    function clamp(value, minimum, maximum) {
+      return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    function svgPointFromEvent(event) {
+      const point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const local = point.matrixTransform(svg.getScreenCTM().inverse());
+      return {
+        x: clamp(local.x, 0, widthMm),
+        y: clamp(local.y, 0, heightMm),
+      };
+    }
+
+    function updateStatus(message) {
+      if (!status) return;
+      if (message) {
+        status.textContent = message;
+        return;
+      }
+      const xs = points.map((point) => point[0]);
+      const ys = points.map((point) => point[1]);
+      const width = xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
+      const height = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+      status.textContent = `Punkte: ${points.length} · ${width.toFixed(1)} x ${height.toFixed(1)} mm`;
+    }
+
+    function render() {
+      polygon.setAttribute(
+        "points",
+        points.map((point) => {
+          const svgPoint = toSvgPoint(point);
+          return `${svgPoint.x},${svgPoint.y}`;
+        }).join(" ")
+      );
+      handlesGroup.replaceChildren();
+      const radius = Math.max(0.8, Math.max(widthMm, heightMm) * 0.012);
+      points.forEach((point, index) => {
+        const svgPoint = toSvgPoint(point);
+        const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        circle.setAttribute("cx", svgPoint.x);
+        circle.setAttribute("cy", svgPoint.y);
+        circle.setAttribute("r", radius);
+        circle.setAttribute("class", `contour-editor-handle${selectedIndex === index ? " selected" : ""}`);
+        circle.setAttribute("data-index", index);
+        circle.addEventListener("pointerdown", (event) => startDrag(event, index));
+        handlesGroup.appendChild(circle);
+      });
+      if (deleteButton) deleteButton.disabled = selectedIndex === null || points.length <= 3;
+      updateStatus("");
+    }
+
+    function startDrag(event, index) {
+      event.preventDefault();
+      event.stopPropagation();
+      selectedIndex = index;
+      draggingIndex = index;
+      dragged = false;
+      activePointerId = event.pointerId;
+      window.addEventListener("pointermove", moveDrag);
+      window.addEventListener("pointerup", endDrag);
+      window.addEventListener("pointercancel", endDrag);
+      render();
+    }
+
+    function moveDrag(event) {
+      if (draggingIndex === null) return;
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      const local = svgPointFromEvent(event);
+      points[draggingIndex] = [
+        Math.round(local.x * 1000) / 1000,
+        Math.round((heightMm - local.y) * 1000) / 1000,
+      ];
+      dragged = true;
+      render();
+    }
+
+    function endDrag(event) {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      draggingIndex = null;
+      activePointerId = null;
+      window.removeEventListener("pointermove", moveDrag);
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      if (dragged) updateStatus(`${points.length} Punkte · Umriss geaendert`);
+    }
+
+    function nearestSegmentIndex(local) {
+      let bestIndex = 0;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      let bestProjection = null;
+      points.forEach((startPoint, index) => {
+        const endPoint = points[(index + 1) % points.length];
+        const start = toSvgPoint(startPoint);
+        const end = toSvgPoint(endPoint);
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const lengthSq = dx * dx + dy * dy;
+        if (lengthSq === 0) return;
+        const t = clamp(((local.x - start.x) * dx + (local.y - start.y) * dy) / lengthSq, 0, 1);
+        const projection = { x: start.x + t * dx, y: start.y + t * dy };
+        const distance = Math.hypot(local.x - projection.x, local.y - projection.y);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = index;
+          bestProjection = projection;
+        }
+      });
+      return { index: bestIndex, projection: bestProjection };
+    }
+
+    polygon.addEventListener("dblclick", (event) => {
+      if (event.target && event.target.classList && event.target.classList.contains("contour-editor-handle")) return;
+      event.preventDefault();
+      if (points.length < 2) return;
+      const local = svgPointFromEvent(event);
+      const nearest = nearestSegmentIndex(local);
+      if (!nearest.projection) return;
+      const newPoint = [
+        Math.round(nearest.projection.x * 1000) / 1000,
+        Math.round((heightMm - nearest.projection.y) * 1000) / 1000,
+      ];
+      points.splice(nearest.index + 1, 0, newPoint);
+      selectedIndex = nearest.index + 1;
+      render();
+      updateStatus("Punkt hinzugefuegt");
+    });
+
+    if (deleteButton) {
+      deleteButton.addEventListener("click", () => {
+        if (selectedIndex === null) return;
+        if (points.length <= 3) {
+          updateStatus("Mindestens 3 Punkte sind erforderlich.");
+          return;
+        }
+        points.splice(selectedIndex, 1);
+        selectedIndex = null;
+        render();
+        updateStatus("Punkt geloescht");
+      });
+    }
+
+    if (resetButton) {
+      resetButton.addEventListener("click", () => {
+        points = initialPoints.map((point) => [point[0], point[1]]);
+        selectedIndex = null;
+        render();
+        updateStatus("Aenderungen zurueckgesetzt");
+      });
+    }
+
+    window.addEventListener("keydown", (event) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      const tag = (event.target && event.target.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (selectedIndex === null || points.length <= 3) return;
+      event.preventDefault();
+      points.splice(selectedIndex, 1);
+      selectedIndex = null;
+      render();
+      updateStatus("Punkt geloescht");
+    });
+
+    form.addEventListener("submit", (event) => {
+      if (points.length < 3) {
+        event.preventDefault();
+        updateStatus("Mindestens 3 Punkte sind erforderlich.");
+        return;
+      }
+      pointsInput.value = JSON.stringify(points);
+    });
+
+    render();
+  })();
+</script>
+
+{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-start mb-4">
   <div>
@@ -9,7 +215,12 @@
   <div class="d-flex gap-2">
     <a class="btn btn-outline-secondary" href="{{ url_for('tools.index') }}">Zur Bibliothek</a>
     {% if active_contour %}
-      <a class="btn btn-success" href="{{ url_for('exports.download_tool_svg', tool_id=tool.id) }}">Download SVG</a>
+      <a class="btn btn-success" href="{{ url_for('exports.download_tool_svg', tool_id=tool.id, view=active_view) }}">Download SVG</a>
+      <form method="post" action="{{ url_for('exports.load_tool_svg_to_cad', tool_id=tool.id) }}" class="d-inline-flex">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="view_type" value="{{ active_view }}">
+        <button class="btn btn-outline-success" type="submit">Load to CAD</button>
+      </form>
     {% endif %}
     <form method="post" action="{{ url_for('tools.delete', tool_id=tool.id) }}" onsubmit="return confirm('Werkzeug und alle zugehoerigen Daten und Dateien wirklich loeschen?');">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -17,13 +228,95 @@
     </form>
   </div>
 </div>
+<ul class="nav nav-tabs mb-3">
+  {% for view_key, view_label in view_types %}
+    <li class="nav-item">
+      <a class="nav-link{% if view_key == active_view %} active{% endif %}" href="{{ url_for('tools.detail', tool_id=tool.id, view=view_key) }}">
+        {{ view_label }}
+        {% if view_contours.get(view_key) %}<span class="badge text-bg-success ms-1">OK</span>{% endif %}
+      </a>
+    </li>
+  {% endfor %}
+</ul>
+<section class="bg-white border rounded p-3 mb-4" id="model3d">
+  <div class="mb-2">
+    <h2 class="h4 mb-1">3D-Koerper aus drei Ansichten</h2>
+    <p class="text-secondary mb-0">Draufsicht (X/Y), Vorderansicht (X/Z) und Seitenansicht (Y/Z) werden zu einem Koerper verschnitten. Es genuegen auch zwei Ansichten, z. B. Draufsicht + Vorderansicht oder Draufsicht + Seitenansicht; jede weitere Ansicht praezisiert den Koerper.</p>
+  </div>
+  <div class="row g-2 mb-3">
+    {% for view_key, view_label in view_types %}
+      {% set view_contour = view_contours.get(view_key) %}
+      <div class="col-md-4">
+        <div class="border rounded p-2 h-100 bg-light">
+          <div class="d-flex justify-content-between align-items-center">
+            <strong>{{ view_label }}</strong>
+            {% if view_contour %}<span class="badge text-bg-success">Kontur</span>{% else %}<span class="badge text-bg-secondary">fehlt</span>{% endif %}
+          </div>
+          {% if view_contour %}
+            <div class="small text-secondary mt-1">{{ "%.1f"|format(view_contour.width_mm) }} x {{ "%.1f"|format(view_contour.height_mm) }} mm</div>
+          {% endif %}
+          <div class="d-flex flex-wrap gap-2 align-items-center mt-1">
+            <a class="small" href="{{ url_for('tools.detail', tool_id=tool.id, view=view_key) }}">Ansicht bearbeiten</a>
+            {% if view_contour %}
+              <form method="post" action="{{ url_for('tools.rotate_contour_180', tool_id=tool.id, contour_id=view_contour.id) }}" class="d-inline-flex">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm btn-outline-secondary py-0" type="submit" title="Kontur dieser Ansicht um 180 Grad drehen">180° drehen</button>
+              </form>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+  {% if can_create_model3d %}
+    <form method="post" action="{{ url_for('exports.create_tool_model3d', tool_id=tool.id) }}" class="d-inline-flex">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="return_view" value="{{ active_view }}">
+      <button class="btn btn-primary" type="submit">3D-Koerper erstellen</button>
+    </form>
+  {% else %}
+    <p class="text-secondary mb-0">Fuer einen 3D-Koerper werden mindestens zwei Ansichten mit aktiver Kontur benoetigt (z. B. Draufsicht + Vorderansicht oder Draufsicht + Seitenansicht).</p>
+  {% endif %}
+  {% if model3d_export and model3d_export.options_json %}
+    {% set m3d = model3d_export.options_json %}
+    <div class="border-top mt-3 pt-3">
+      <h3 class="h5">Zuletzt erstellter 3D-Koerper</h3>
+      {% if m3d.bounding_box_mm %}
+        <p class="mb-1">Abmessungen: {{ "%.1f"|format(m3d.bounding_box_mm.width) }} x {{ "%.1f"|format(m3d.bounding_box_mm.depth) }} x {{ "%.1f"|format(m3d.bounding_box_mm.height) }} mm (X x Y x Z) · Volumen: {{ "%.2f"|format(m3d.volume_cm3) }} cm³ · {{ m3d.triangle_count }} Dreiecke</p>
+      {% endif %}
+      <div class="d-flex flex-wrap gap-2 mt-2">
+        <a class="btn btn-success" href="{{ url_for('exports.download_tool_model3d', tool_id=tool.id, view=active_view) }}">STL herunterladen</a>
+        {% if m3d.step_filename %}
+          <a class="btn btn-success" href="{{ url_for('exports.download_tool_model3d_step', tool_id=tool.id, view=active_view) }}">STEP herunterladen</a>
+        {% endif %}
+        <form method="post" action="{{ url_for('exports.load_tool_model3d_to_cad', tool_id=tool.id) }}" class="d-inline-flex align-items-center gap-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="return_view" value="{{ active_view }}">
+          <select class="form-select form-select-sm w-auto" name="model_format" aria-label="Dateiformat fuer CAD">
+            <option value="stl">STL (Mesh)</option>
+            <option value="step"{% if m3d.step_filename %} selected{% else %} disabled{% endif %}>STEP (Solid)</option>
+          </select>
+          <button class="btn btn-outline-success" type="submit">3D-Koerper an CAD uebergeben</button>
+        </form>
+      </div>
+      {% if m3d.step_error %}
+        <p class="text-danger small mt-2 mb-0">STEP-Datei nicht verfuegbar: {{ m3d.step_error }}</p>
+      {% endif %}
+      <p class="text-secondary small mt-2 mb-0">Datei: {{ model3d_export.filename }}{% if m3d.step_filename %} · STEP: {{ m3d.step_filename }} ({{ m3d.step_bytes }} Bytes){% endif %} · Stand: {{ model3d_export.created_at.strftime("%Y-%m-%d %H:%M") }}</p>
+    </div>
+  {% endif %}
+</section>
 <div class="row g-4">
   <div class="col-lg-7">
-    {% if tool.source_images %}
-      {% set hero_image = tool.source_images[0] %}
+    <section class="mb-3">
+      <h2 class="h4">Aktive Ansicht: {{ active_view_label }}</h2>
+      <p class="text-secondary mb-0">Alle Bearbeitungsschritte, Konturen und Exporte beziehen sich auf diese Ansicht.</p>
+    </section>
+    {% if view_source_images %}
+      {% set hero_image = view_source_images[0] %}
       <section class="mb-4">
         <h2 class="h4">Vorschau</h2>
-        <img class="detail-thumb" src="{{ url_for('tools.source_image', tool_id=tool.id, image_id=hero_image.id) }}" alt="Werkzeugfoto {{ tool.name }}">
+        <img class="detail-thumb" src="{{ url_for('tools.source_image', tool_id=tool.id, image_id=hero_image.id) }}" alt="Werkzeugfoto {{ active_view_label }} {{ tool.name }}">
       </section>
     {% endif %}
     <section class="mb-4">
@@ -60,6 +353,22 @@
       {% if mask_previews %}
         {% set mask_preview = mask_previews[0] %}
         <img class="detail-thumb" src="{{ url_for('tools.processed_image', tool_id=tool.id, processed_image_id=mask_preview.id) }}" alt="Bereinigte Werkzeugmaske">
+        <div class="d-flex flex-wrap gap-2 mt-2">
+          <form method="post" action="{{ url_for('tools.edit_processed_image_external', tool_id=tool.id, processed_image_id=mask_preview.id) }}" class="d-inline-flex">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">In Grafikprogramm bearbeiten</button>
+          </form>
+          <form method="post" action="{{ url_for('tools.reload_processed_image', tool_id=tool.id, processed_image_id=mask_preview.id) }}" class="d-inline-flex">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Korrekturen laden</button>
+          </form>
+          <form method="post" action="{{ url_for('tools.regenerate_tool_svgs', tool_id=tool.id) }}" class="d-inline-flex">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="return_view" value="{{ active_view }}">
+            <button class="btn btn-sm btn-outline-success" type="submit">SVG-Dateien neu generieren</button>
+          </form>
+        </div>
+        <p class="text-secondary small mt-1 mb-0">Nach dem Speichern im Grafikprogramm wird die korrigierte Maske geladen und die Aussenkontur neu berechnet.</p>
         {% set mask_job = mask_preview.processing_job %}
         <div class="mt-2">
           <span class="badge text-bg-secondary">{{ mask_job.status }}</span>
@@ -79,6 +388,16 @@
       {% if contour_previews %}
         {% set contour_preview = contour_previews[0] %}
         <img class="detail-thumb" src="{{ url_for('tools.processed_image', tool_id=tool.id, processed_image_id=contour_preview.id) }}" alt="Aussenkontur als rote Flaeche im Werkzeugbild">
+        <div class="d-flex flex-wrap gap-2 mt-2">
+          <form method="post" action="{{ url_for('tools.edit_processed_image_external', tool_id=tool.id, processed_image_id=contour_preview.id) }}" class="d-inline-flex">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">In Grafikprogramm bearbeiten</button>
+          </form>
+          <form method="post" action="{{ url_for('tools.reload_processed_image', tool_id=tool.id, processed_image_id=contour_preview.id) }}" class="d-inline-flex">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Korrekturen laden</button>
+          </form>
+        </div>
         <p class="text-secondary mt-2 mb-0">Rote Flaeche: erkannte Aussenkontur mit 30% Transparenz.</p>
       {% else %}
         <p class="text-secondary">Noch keine Aussenkontur erzeugt.</p>
@@ -111,6 +430,53 @@
       {% endif %}
       {% if active_contour and active_contour.geometry_data and active_contour.geometry_data.points_mm %}
         {% set contour_bbox = active_contour.geometry_data.bounding_box_mm %}
+        <div class="mt-4">
+          <h3 class="h5">Letzte Aenderung &amp; SVG</h3>
+          <div class="d-flex flex-wrap gap-2">
+            {% if active_contour.parent_contour_id %}
+              <form method="post" action="{{ url_for('tools.undo_contour_change', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-outline-warning" type="submit">Letzte Aenderung rueckgaengig machen</button>
+              </form>
+            {% endif %}
+            <form method="post" action="{{ url_for('tools.edit_contour_svg_external', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-secondary" type="submit">SVG im Vektorprogramm bearbeiten</button>
+            </form>
+            <form method="post" action="{{ url_for('tools.reload_contour_svg_external', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-primary" type="submit">SVG-Korrekturen laden</button>
+            </form>
+            <form method="post" action="{{ url_for('tools.regenerate_tool_svgs', tool_id=tool.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="return_view" value="{{ active_view }}">
+              <button class="btn btn-outline-success" type="submit">SVG-Dateien neu generieren</button>
+            </form>
+          </div>
+          <p class="text-secondary small mt-1 mb-0">SVG im Vektorzeichenprogramm bearbeiten, dort speichern und anschliessend die Korrekturen laden.</p>
+        </div>
+        <div class="mt-4">
+          <h3 class="h5">Ausrichtung korrigieren</h3>
+          <div class="d-flex flex-wrap gap-2">
+            <form method="post" action="{{ url_for('tools.rotate_contour_180', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-secondary" type="submit">Kontur um 180° drehen</button>
+            </form>
+            <form method="post" action="{{ url_for('tools.rotate_contour_90', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-secondary" type="submit" title="Gegen den Uhrzeigersinn">Kontur um 90° drehen</button>
+            </form>
+            <form method="post" action="{{ url_for('tools.mirror_contour_vertical', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-secondary" type="submit" title="Links/rechts spiegeln">Spiegeln vertikal</button>
+            </form>
+            <form method="post" action="{{ url_for('tools.mirror_contour_horizontal', tool_id=tool.id, contour_id=active_contour.id) }}" class="d-inline-flex">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-secondary" type="submit" title="Oben/unten spiegeln">Spiegeln horizontal</button>
+            </form>
+          </div>
+          <p class="text-secondary small mt-1 mb-0">Dreht oder spiegelt die Kontur innerhalb ihrer Bounding Box und erzeugt jeweils eine neue Konturversion. Die letzte Aenderung kann zurueckgenommen werden.</p>
+        </div>
         <div class="mt-4">
           <h3 class="h5">Versatzkontur nach aussen</h3>
           <form method="post" action="{{ url_for('tools.offset_contour', tool_id=tool.id, contour_id=active_contour.id) }}">
@@ -165,6 +531,82 @@
           {% endif %}
         </div>
         <div class="mt-4">
+          <h3 class="h5">Kontur bereinigen</h3>
+          <div class="row g-3">
+            <div class="col-md-4">
+              <form method="post" action="{{ url_for('tools.smooth_contour_ripples', tool_id=tool.id, contour_id=active_contour.id) }}" class="border rounded p-2 h-100">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="fw-semibold mb-1">Feine Riffelungen glaetten</div>
+                <label class="form-label small" for="rippleStrength">Staerke</label>
+                <select class="form-select form-select-sm mb-2" id="rippleStrength" name="ripple_strength">
+                  <option value="1">Leicht</option>
+                  <option value="2" selected>Mittel</option>
+                  <option value="3">Stark</option>
+                  <option value="4">Sehr stark</option>
+                </select>
+                <input type="hidden" name="simplification_tolerance_mm" value="0,2">
+                <button class="btn btn-sm btn-outline-primary w-100" type="submit">Riffelungen glaetten</button>
+              </form>
+            </div>
+            <div class="col-md-4">
+              <form method="post" action="{{ url_for('tools.symmetrize_contour', tool_id=tool.id, contour_id=active_contour.id) }}" class="border rounded p-2 h-100">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="fw-semibold mb-1">Symmetrisch machen</div>
+                <label class="form-label small" for="symmetryAxis">Achse</label>
+                <select class="form-select form-select-sm mb-2" id="symmetryAxis" name="symmetry_axis">
+                  <option value="vertical" selected>Links/rechts (vertikal)</option>
+                  <option value="horizontal">Oben/unten (horizontal)</option>
+                  <option value="both">Beide Achsen</option>
+                </select>
+                <button class="btn btn-sm btn-outline-primary w-100" type="submit">Symmetrisch machen</button>
+              </form>
+            </div>
+            <div class="col-md-4">
+              <form method="post" action="{{ url_for('tools.straighten_contour', tool_id=tool.id, contour_id=active_contour.id) }}" class="border rounded p-2 h-100">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="fw-semibold mb-1">Kanten begradigen</div>
+                <label class="form-label small" for="straighteningTolerance">Toleranz mm</label>
+                <input class="form-control form-control-sm mb-2" id="straighteningTolerance" name="straightening_tolerance_mm" inputmode="decimal" value="1,0">
+                <button class="btn btn-sm btn-outline-primary w-100" type="submit">Flaechen vereinheitlichen</button>
+              </form>
+            </div>
+          </div>
+        </div>
+        <div class="mt-4">
+          <h3 class="h5">Umriss-Editor</h3>
+          <p class="text-secondary small mb-2">Punkte mit der Maus oder per Touch ziehen. Doppelklick auf eine Kante fuegt einen Punkt hinzu. Punkt anklicken und mit <strong>Entf</strong> oder dem Button loeschen.</p>
+          <form method="post" action="{{ url_for('tools.save_contour_editor', tool_id=tool.id, contour_id=active_contour.id) }}" id="contourEditorForm">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="points_json" id="contourEditorPointsJson">
+            <div class="manual-align-stage mb-2">
+              <svg
+                id="contourEditorSvg"
+                class="manual-align-svg"
+                viewBox="-5 -5 {{ contour_bbox.width + 10 }} {{ contour_bbox.height + 10 }}"
+                data-width-mm="{{ contour_bbox.width }}"
+                data-height-mm="{{ contour_bbox.height }}"
+                role="img"
+                aria-label="Umriss-Editor"
+              >
+                <rect x="0" y="0" width="{{ contour_bbox.width }}" height="{{ contour_bbox.height }}" class="manual-align-bbox"></rect>
+                <polygon
+                  id="contourEditorPolygon"
+                  class="manual-align-contour{% if active_contour.contour_type == 'offset' %} manual-align-contour-offset{% endif %}"
+                  points="{% for point in active_contour.geometry_data.points_mm %}{{ point[0] }},{{ contour_bbox.height - point[1] }} {% endfor %}"
+                ></polygon>
+                <g id="contourEditorHandles"></g>
+              </svg>
+            </div>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <button class="btn btn-outline-secondary" type="button" id="contourEditorDelete">Punkt loeschen</button>
+              <button class="btn btn-outline-secondary" type="button" id="contourEditorReset">Zuruecksetzen</button>
+              <button class="btn btn-primary" type="submit">Umriss speichern</button>
+              <span class="text-secondary small" id="contourEditorStatus"></span>
+            </div>
+          </form>
+          <script type="application/json" id="contourEditorData">{{ active_contour.geometry_data.points_mm|tojson }}</script>
+        </div>
+        <div class="mt-4">
           <h3 class="h5">Kante manuell ausrichten</h3>
           <form method="post" action="{{ url_for('tools.manual_align_contour', tool_id=tool.id, contour_id=active_contour.id) }}" id="manualAlignForm">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -216,13 +658,13 @@
       </dl>
     </section>
     <section>
-      <h2 class="h4">Bilder</h2>
-      {% if tool.source_images %}
+      <h2 class="h4">Bilder – {{ active_view_label }}</h2>
+      {% if view_source_images %}
         <div class="table-responsive">
           <table class="table align-middle">
-            <thead><tr><th>Bild</th><th>Datei</th><th>Bildgroesse</th><th>Hintergrund</th><th>Format</th><th>Upload</th></tr></thead>
+            <thead><tr><th>Bild</th><th>Datei</th><th>Bildgroesse</th><th>Hintergrund</th><th>Format</th><th>Upload</th><th>Aktion</th></tr></thead>
             <tbody>
-              {% for image in tool.source_images %}
+              {% for image in view_source_images %}
                 <tr>
                   <td>
                     <img class="table-thumb" src="{{ url_for('tools.source_image', tool_id=tool.id, image_id=image.id) }}" alt="Thumbnail {{ image.original_filename }}">
@@ -238,6 +680,12 @@
                   </td>
                   <td>{{ image.mime_type }}</td>
                   <td>{{ image.uploaded_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                  <td>
+                    <form method="post" action="{{ url_for('tools.delete_source_image', tool_id=tool.id, image_id=image.id) }}" onsubmit="return confirm('Bild wirklich loeschen? Die zugehoerigen Verarbeitungen und Konturen dieser Ansicht werden ebenfalls entfernt.');">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <button class="btn btn-sm btn-outline-danger" type="submit">Loeschen</button>
+                    </form>
+                  </td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -250,8 +698,8 @@
   </div>
   <div class="col-lg-5">
     <div class="upload-panel">
-      <h2 class="h4">Bild hochladen</h2>
-      <p class="text-secondary">Ein Werkzeug auf vollstaendig sichtbarem Hintergrund, JPEG oder PNG.</p>
+      <h2 class="h4">Bild hochladen – {{ active_view_label }}</h2>
+      <p class="text-secondary">Ein Werkzeug auf vollstaendig sichtbarem Hintergrund, JPEG oder PNG. Das Bild wird der Ansicht <strong>{{ active_view_label }}</strong> zugeordnet.</p>
       <form method="post" enctype="multipart/form-data">
         {{ upload_form.hidden_tag() }}
         {{ upload_form.image.label(class="form-label") }}
@@ -267,10 +715,10 @@
       </form>
     </div>
     <div class="mt-4">
-      <h2 class="h4">Verarbeitungshistorie</h2>
-      {% if tool.processing_jobs %}
+      <h2 class="h4">Verarbeitungshistorie – {{ active_view_label }}</h2>
+      {% if view_processing_jobs %}
         <ul class="list-group">
-          {% for job in tool.processing_jobs %}
+          {% for job in view_processing_jobs %}
             <li class="list-group-item d-flex justify-content-between">
               <span>{{ job.current_step }}</span>
               <span class="badge text-bg-secondary">{{ job.status }}</span>

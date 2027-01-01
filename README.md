@@ -4,7 +4,7 @@ ToolTrace ist eine webbasierte Flask-Anwendung zur Erfassung, Verwaltung und aut
 
 Ein Benutzer legt ein Werkzeug an, laedt ein Foto eines einzelnen Werkzeugs auf einem vollstaendig sichtbaren Hintergrund hoch und verwaltet den Datensatz in seiner persoenlichen Werkzeugbibliothek. ToolTrace erkennt den Hintergrund, korrigiert die Perspektive, segmentiert das Werkzeug, erzeugt eine Aussenkontur und speichert diese masshaltig in Millimeter-Koordinaten.
 
-Aktuelle Version: `0.5.5`
+Aktuelle Version: `0.9.6`
 
 ## Aktueller Stand
 
@@ -42,6 +42,12 @@ Implementiert ist aktuell:
 * Quellreferenz der originalen Pixelkontur in den Geometriedaten
 * einfache Layout-Helfer fuer freies Rechteck und Gridfinity-Groessen
 * SVG-Grundausgabe fuer leere Layout-Rahmen mit Millimeter-Massen
+* Button `Load to CAD` auf der Werkzeugdetailseite mit konfigurierbarem Ziel-CAD (MitCad, SolidCraft oder benutzerdefiniert)
+* Drei Ansichten pro Werkzeug (Draufsicht, Vorderansicht, Seitenansicht) mit jeweils eigenem Bearbeitungs-Workflow
+* Konturbereinigung (Riffelungen glaetten, symmetrisch machen, Kanten begradigen), SVG-Umriss-Editor und UNDO fuer Konturaenderungen
+* Externe Bearbeitung von Werkzeugmaske/Aussenkontur-Bildern sowie SVG-Konturen mit in den Einstellungen konfigurierbaren Programmen
+* Loeschen hochgeladener Bilder je Ansicht inklusive zugehoeriger Verarbeitung und Konturen
+* 3D-Koerper-Erstellung durch Schnitt aus zwei oder drei Ansichten, STL-/STEP-Download und 3D-Uebergabe an das konfigurierte CAD
 * automatisierte Basistests
 
 Noch nicht implementiert:
@@ -54,6 +60,8 @@ Noch nicht implementiert:
 * Python 3.11 oder neuer
 * Git
 * pip
+* OpenSCAD fuer die Berechnung des 3D-Koerpers aus den drei Ansichten (z. B. Paket `openscad`)
+* SolidCraft-CLI (`solidcraft-cli`) fuer die Erzeugung der STEP-Datei
 
 ## Installation
 

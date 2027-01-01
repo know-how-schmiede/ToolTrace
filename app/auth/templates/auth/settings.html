@@ -3,7 +3,7 @@
 {% block content %}
 <div class="form-shell-wide">
   <h1>Einstellungen</h1>
-  <p class="text-secondary">Hintergrundgroessen fuer Foto-Uploads in Zentimetern.</p>
+  <p class="text-secondary">Hintergrundgroessen fuer Foto-Uploads in Zentimetern und Ziel-CAD fuer den SVG-Import.</p>
   <form method="post" novalidate>
     {{ form.hidden_tag() }}
     <div class="table-responsive">
@@ -37,7 +37,42 @@
     {% for field in [form.a4_width_cm, form.a4_height_cm, form.a5_width_cm, form.a5_height_cm, form.a3_width_cm, form.a3_height_cm] %}
       {% for error in field.errors %}<div class="text-danger small">{{ field.label.text }}: {{ error }}</div>{% endfor %}
     {% endfor %}
-    {{ form.submit(class="btn btn-primary") }}
+    <hr class="my-4">
+    <h2 class="h4">CAD-Import</h2>
+    <p class="text-secondary">Ziel fuer den Button <strong>Load to CAD</strong> auf der Werkzeugdetailseite. Die aktive SVG-Kontur wird direkt an das gewaehlte CAD uebergeben.</p>
+    <div class="row g-3">
+      <div class="col-md-4">
+        {{ form.cad_system.label(class="form-label") }}
+        {{ form.cad_system(class="form-select") }}
+        {% for error in form.cad_system.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+      </div>
+      <div class="col-md-8">
+        {{ form.cad_command.label(class="form-label") }}
+        {{ form.cad_command(class="form-control", placeholder="z. B. /pfad/zu/mitcad oder solidcraft") }}
+        <div class="form-text">Optional. Leer lassen fuer die automatische Erkennung des Standardprogramms. Bei SolidCraft und benutzerdefiniertem CAD wird die SVG-Datei als Argument uebergeben.</div>
+        {% for error in form.cad_command.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+      </div>
+    </div>
+    <hr class="my-4">
+    <h2 class="h4">Externe Programme</h2>
+    <p class="text-secondary">Programme fuer die Bearbeitung von Werkzeugmaske, Aussenkontur-Bildern und SVG-Konturen. Die Datei wird dem Befehl angehaengt; optional kann <code>{file}</code> als Platzhalter verwendet werden.</p>
+    <div class="row g-3">
+      <div class="col-md-6">
+        {{ form.image_editor_command.label(class="form-label") }}
+        {{ form.image_editor_command(class="form-control", placeholder="z. B. gimp oder /usr/bin/gimp") }}
+        <div class="form-text">Leer lassen fuer automatische Erkennung (GIMP/Krita).</div>
+        {% for error in form.image_editor_command.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+      </div>
+      <div class="col-md-6">
+        {{ form.vector_editor_command.label(class="form-label") }}
+        {{ form.vector_editor_command(class="form-control", placeholder="z. B. inkscape oder /usr/bin/inkscape") }}
+        <div class="form-text">Leer lassen fuer automatische Erkennung (Inkscape).</div>
+        {% for error in form.vector_editor_command.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+      </div>
+    </div>
+    <div class="mt-3">
+      {{ form.submit(class="btn btn-primary") }}
+    </div>
   </form>
 </div>
 {% endblock %}

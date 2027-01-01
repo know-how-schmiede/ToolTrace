@@ -124,10 +124,10 @@ uploads/*
 **/contours/*
 !**/contours/.gitkeep
 
-# Generated exports
+# Generated exports (nur innerhalb von storage, nicht das Quellpaket app/exports)
 
-**/exports/*
-!**/exports/.gitkeep
+storage/**/exports/*
+!storage/**/exports/.gitkeep
 
 # Temporary processing files
 
@@ -170,7 +170,7 @@ debug_*.webp
 
 # -----------------------------------------------------------------------------
 
-models/
+/models/
 weights/
 checkpoints/
 runs/
