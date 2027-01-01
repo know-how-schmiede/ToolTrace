@@ -184,3 +184,19 @@ body {
   stroke-width: .8;
   vector-effect: non-scaling-stroke;
 }
+
+.contour-editor-handle {
+  fill: #0d6efd;
+  stroke: #ffffff;
+  stroke-width: .8;
+  vector-effect: non-scaling-stroke;
+  cursor: grab;
+}
+
+.contour-editor-handle.selected {
+  fill: #dc3545;
+}
+
+.contour-editor-handle:active {
+  cursor: grabbing;
+}

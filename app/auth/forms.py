@@ -1,6 +1,8 @@
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, EmailField, PasswordField, StringField, SubmitField
-from wtforms.validators import DataRequired, Email, EqualTo, Length
+from wtforms import BooleanField, EmailField, PasswordField, SelectField, StringField, SubmitField
+from wtforms.validators import DataRequired, Email, EqualTo, Length, Optional
+
+from app.exports.cad_import import CAD_SYSTEM_CHOICES
 
 
 class RegisterForm(FlaskForm):
@@ -30,4 +32,13 @@ class BackgroundSettingsForm(FlaskForm):
     a5_height_cm = StringField("Hoehe A5", validators=[DataRequired(), Length(max=20)])
     a3_width_cm = StringField("Breite A3", validators=[DataRequired(), Length(max=20)])
     a3_height_cm = StringField("Hoehe A3", validators=[DataRequired(), Length(max=20)])
+    cad_system = SelectField(
+        "CAD-System",
+        choices=CAD_SYSTEM_CHOICES,
+        validators=[Optional()],
+        validate_choice=False,
+    )
+    cad_command = StringField("CAD-Programm / Befehl", validators=[Optional(), Length(max=500)])
+    image_editor_command = StringField("Grafikprogramm (Bilder)", validators=[Optional(), Length(max=500)])
+    vector_editor_command = StringField("Vektorzeichenprogramm (SVG)", validators=[Optional(), Length(max=500)])
     submit = SubmitField("Einstellungen speichern")

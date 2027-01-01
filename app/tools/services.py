@@ -11,8 +11,9 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
 from app.extensions import db
-from app.models import AuditLog, SourceImage, Tool, ToolCategory
+from app.models import AuditLog, Contour, ProcessedImage, ProcessingJob, SourceImage, Tool, ToolCategory
 from app.tools.backgrounds import BackgroundPreset
+from app.tools.views import normalize_view
 
 
 DEFAULT_CATEGORIES = [
@@ -57,12 +58,73 @@ class ToolService:
         db.session.commit()
         storage_service.delete_tool_directory(tool_root)
 
+    def delete_source_image(self, tool: Tool, image: SourceImage) -> None:
+        if image.tool_id != tool.id:
+            raise ValueError("Bild gehoert nicht zu diesem Werkzeug.")
+        jobs = ProcessingJob.query.filter_by(source_image_id=image.id).all()
+        job_ids = [job.id for job in jobs]
+        contours = (
+            Contour.query.filter(Contour.processing_job_id.in_(job_ids)).all()
+            if job_ids
+            else []
+        )
+        processed_images = (
+            ProcessedImage.query.filter(ProcessedImage.processing_job_id.in_(job_ids)).all()
+            if job_ids
+            else []
+        )
+        relative_paths = [image.original_path]
+        if image.preview_path:
+            relative_paths.append(image.preview_path)
+        relative_paths.extend(processed.file_path for processed in processed_images)
+        view_type = image.view_type
+        filename = image.original_filename
+        image_id = image.id
+
+        for contour in contours:
+            db.session.delete(contour)
+        for processed in processed_images:
+            db.session.delete(processed)
+        db.session.flush()
+        for job in jobs:
+            db.session.delete(job)
+        db.session.flush()
+        db.session.add(
+            AuditLog(
+                user_id=tool.user_id,
+                action="image_deleted",
+                entity_type="source_image",
+                entity_id=image_id,
+                details_json={"view_type": view_type, "filename": filename},
+            )
+        )
+        db.session.delete(image)
+        db.session.commit()
+
+        storage_root = Path(current_app.config["STORAGE_PATH"]).resolve()
+        for relative_path in relative_paths:
+            if not relative_path:
+                continue
+            candidate = (storage_root / relative_path).resolve()
+            if storage_root not in candidate.parents:
+                continue
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 class StorageService:
     subfolders = ("source", "processed", "masks", "previews", "contours", "exports")
 
     def tool_root(self, user_id: int, tool_id: int) -> Path:
-        return Path(current_app.config["STORAGE_PATH"]) / "users" / str(user_id) / "tools" / str(tool_id)
+        return (
+            Path(current_app.config["STORAGE_PATH"]).resolve()
+            / "users"
+            / str(user_id)
+            / "tools"
+            / str(tool_id)
+        )
 
     def ensure_tool_directories(self, user_id: int, tool_id: int) -> Path:
         root = self.tool_root(user_id, tool_id)
@@ -71,7 +133,8 @@ class StorageService:
         return root
 
     def relative_to_storage(self, path: Path) -> str:
-        return path.relative_to(Path(current_app.config["STORAGE_PATH"])).as_posix()
+        storage_root = Path(current_app.config["STORAGE_PATH"]).resolve()
+        return path.resolve().relative_to(storage_root).as_posix()
 
     def delete_tool_directory(self, tool_root: Path) -> None:
         storage_root = Path(current_app.config["STORAGE_PATH"]).resolve()
@@ -86,7 +149,14 @@ class UploadService:
     mime_by_format = {"JPEG": "image/jpeg", "PNG": "image/png"}
     extension_by_format = {"JPEG": ".jpg", "PNG": ".png"}
 
-    def save_source_image(self, *, tool: Tool, upload: FileStorage, background: BackgroundPreset) -> SourceImage:
+    def save_source_image(
+        self,
+        *,
+        tool: Tool,
+        upload: FileStorage,
+        background: BackgroundPreset,
+        view_type: str = "top",
+    ) -> SourceImage:
         original_name = secure_filename(upload.filename or "upload")
         raw = upload.read()
         if not raw:
@@ -113,6 +183,7 @@ class UploadService:
 
         source_image = SourceImage(
             tool_id=tool.id,
+            view_type=normalize_view(view_type),
             original_filename=original_name,
             stored_filename=stored_name,
             original_path=StorageService().relative_to_storage(output_path),

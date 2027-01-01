@@ -146,3 +146,48 @@ def test_offset_geometry_expands_contour_outwards():
     assert offset["bounding_box_mm"]["height"] > geometry_data["bounding_box_mm"]["height"]
     assert min(point[0] for point in offset["points_mm"]) == 0
     assert min(point[1] for point in offset["points_mm"]) == 0
+
+
+def test_rotate_geometry_180_preserves_bbox_and_toggles():
+    geometry_data = {
+        "type": "outer_contour",
+        "coordinate_space": "tool_mm",
+        "origin": "bottom_left",
+        "axis": {"x": "right", "y": "up"},
+        "points_mm": [[0, 0], [20, 0], [20, 10], [5, 10], [5, 5], [0, 5]],
+        "bounding_box_mm": {"x": 0, "y": 0, "width": 20, "height": 10},
+    }
+
+    rotated = ContourExtractionService().rotate_geometry_180(geometry_data)
+    assert rotated["bounding_box_mm"]["width"] == 20
+    assert rotated["bounding_box_mm"]["height"] == 10
+    assert rotated["rotation_180"] is True
+    assert [20, 10] in rotated["points_mm"]
+    assert [15, 0] in rotated["points_mm"]
+
+    rotated_back = ContourExtractionService().rotate_geometry_180(rotated)
+    assert rotated_back["rotation_180"] is False
+    assert sorted(rotated_back["points_mm"]) == sorted(geometry_data["points_mm"])
+
+
+def test_long_axis_canonicalization_prevents_180_degree_flip(tmp_path: Path):
+    image_path = tmp_path / "image.png"
+    mask_path = tmp_path / "mask.png"
+    overlay_path = tmp_path / "overlay.png"
+    image = np.full((160, 160, 3), 220, dtype=np.uint8)
+    mask = np.zeros((160, 160), dtype=np.uint8)
+    # Asymmetric L-like shape with nearly vertical long axis.
+    polygon = np.array([[50, 20], [80, 20], [80, 140], [50, 140], [50, 50], [60, 50], [60, 120], [50, 120]])
+    cv2.fillPoly(mask, [polygon.astype("int32")], 255)
+    cv2.imwrite(str(image_path), image)
+    cv2.imwrite(str(mask_path), mask)
+
+    result = ContourExtractionService().extract_outer_contour_overlay(
+        image_path=image_path,
+        mask_path=mask_path,
+        output_path=overlay_path,
+        pixels_per_mm=2,
+    )
+    assert result.warnings == []
+    canonical = result.geometry_data["alignment"]["canonical_rotation_deg"]
+    assert 0 <= canonical < 180

@@ -65,5 +65,60 @@
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script>
+    (() => {
+      const SCROLL_KEY_PREFIX = "tooltrace:scroll:";
+      const SCROLL_MAX_AGE_MS = 30000;
+
+      function scrollKey() {
+        return SCROLL_KEY_PREFIX + window.location.pathname;
+      }
+
+      document.addEventListener("submit", (event) => {
+        if (event.defaultPrevented) return;
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        const method = (form.getAttribute("method") || "get").toLowerCase();
+        if (method !== "post") return;
+        try {
+          sessionStorage.setItem(
+            scrollKey(),
+            JSON.stringify({ y: window.scrollY, timestamp: Date.now() })
+          );
+        } catch (error) {
+          // sessionStorage kann in privaten Browsermodi gesperrt sein.
+        }
+      });
+
+      function restoreScrollPosition() {
+        let raw = null;
+        try {
+          raw = sessionStorage.getItem(scrollKey());
+          sessionStorage.removeItem(scrollKey());
+        } catch (error) {
+          return;
+        }
+        if (!raw) return;
+        try {
+          const saved = JSON.parse(raw);
+          if (!saved || Date.now() - Number(saved.timestamp || 0) > SCROLL_MAX_AGE_MS) return;
+          const targetY = Number(saved.y);
+          if (!Number.isFinite(targetY) || targetY < 0) return;
+          const applyScroll = () => window.scrollTo(0, targetY);
+          applyScroll();
+          requestAnimationFrame(applyScroll);
+          window.addEventListener("load", applyScroll, { once: true });
+        } catch (error) {
+          // Ungueltige gespeicherte Daten ignorieren.
+        }
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", restoreScrollPosition);
+      } else {
+        restoreScrollPosition();
+      }
+    })();
+  </script>
 </body>
 </html>
